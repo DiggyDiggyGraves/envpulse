@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import shutil
 import subprocess
 from dataclasses import dataclass
 from pathlib import Path
@@ -164,3 +165,70 @@ def format_bytes(num_bytes: int) -> str:
             return f"{value:.1f} {unit}" if unit != "B" else f"{int(value)} B"
         value /= 1024.0
     return f"{num_bytes} B"
+
+
+CLEANABLE_DIRS: frozenset[str] = frozenset({
+    "__pycache__",
+    ".pytest_cache",
+    ".ruff_cache",
+    ".mypy_cache",
+    ".coverage",
+    "htmlcov",
+    "dist",
+    "build",
+    ".next",
+    ".nuxt",
+    "target",
+})
+
+
+@dataclass(frozen=True)
+class CleanupTarget:
+    path: Path
+    name: str
+    size_bytes: int
+
+
+def _dir_size(path: Path) -> int:
+    total = 0
+    for entry in path.rglob("*"):
+        if entry.is_file() and not entry.is_symlink():
+            try:
+                total += entry.stat().st_size
+            except OSError:
+                continue
+    return total
+
+
+def find_cleanable_dirs(root: Path) -> list[CleanupTarget]:
+    targets: list[CleanupTarget] = []
+    target_root = root.resolve()
+
+    def _scan(current: Path) -> None:
+        try:
+            entries = sorted(current.iterdir(), key=lambda item: item.name)
+        except OSError:
+            return
+        for entry in entries:
+            if not entry.is_dir() or entry.is_symlink() or entry.name == ".git":
+                continue
+            if entry.name in CLEANABLE_DIRS:
+                targets.append(
+                    CleanupTarget(path=entry, name=entry.name, size_bytes=_dir_size(entry))
+                )
+            else:
+                _scan(entry)
+
+    _scan(target_root)
+    return targets
+
+
+def clean_directories(targets: list[CleanupTarget], *, apply: bool = False) -> int:
+    if not apply:
+        return sum(item.size_bytes for item in targets)
+    reclaimed = 0
+    for target in targets:
+        if target.path.exists() and target.path.is_dir() and not target.path.is_symlink():
+            shutil.rmtree(target.path)
+            reclaimed += target.size_bytes
+    return reclaimed
